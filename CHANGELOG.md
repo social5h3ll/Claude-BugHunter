@@ -6,6 +6,44 @@ versioning is loosely [SemVer](https://semver.org/) at the bundle level.
 
 ## [Unreleased]
 
+### Added
+- `hunt-crypto` skill — non-JWT application cryptography flaws that produce a
+  forged artifact: ECB cut-and-paste block forgery, CBC padding-oracle
+  decrypt/forge, length-extension against homemade `H(secret‖msg)` MACs, and
+  static-IV / hardcoded-key client crypto. Deliberately narrow, with a large
+  always-rejected list (SSL ciphers, "uses MD5", theory with no decrypt) and
+  explicit boundaries ceding JWT to `hunt-jwt-crypto`, weak token RNG to
+  `hunt-ato`/`hunt-brute-force`/`hunt-session`, and TLS to `hunt-tls-network`.
+  Bundle now ships 88 skills (59 `hunt-*`).
+
+## [2.1.1] - 2026-12-15
+
+Security + feature release. Ships the four published GitHub Security Advisories
+fixed on `main` after the v2.1.0 tag — scope-gate fail-open hardening, DNS-rebinding
+protection on the dashboard (GHSA-4wf7-g5hc-fwv5, GHSA-vf2h-gj32-wqpj), curl-probe
+shell-metacharacter neutralization (GHSA-pmmw-qpcm-xcgj), and the GraphQL-Cop
+install-from-source supply-chain fix (GHSA-7r2g-4cwq-g66g) — plus everything else
+accumulated since v2.1.0. See the Security section below for the full list.
+
+### Added
+- **`grill-me` skill + `/grill-me` command — pre-engagement intake interrogation.** Closes
+  the gap where a vague scope or goal burns the engagement on out-of-scope assets and
+  produces N/A submissions. Grills the operator one question at a time (conditioned on each
+  answer, refusing to exit on a blank required field) into a complete `scope.md` + engagement
+  brief; batteries diverge for bug-bounty (accepted-impact list) vs red-team (crown-jewel),
+  plus a `skill-spec` intent that interrogates a new-skill idea before authoring. Pre-engagement
+  only — it does not stall `redteam-mindset`'s DO-NOT-STOP loop. Grouped under "Methodology &
+  mindset" in the generated catalog/index and wired through every count guard. Bundle:
+  86 → 87 skills, 16 → 17 slash commands.
+- **`exploit-research` skill — scanner/CVE output to a scoped, working proof.** New
+  external-surface tradecraft skill covering scan normalization, an applicability gate
+  (backported patches, banner spoofing, auth prerequisites), public-exploit sourcing
+  (Exploit-DB/searchsploit, Metasploit, GitHub PoCs), read-before-run provenance checks,
+  the adaptation/compile/port checklist, and minimal-impact execution with a named success
+  marker before handoff to `exploit-completion` / `triage-validation`. Wired into
+  `hunt-dispatch` (`mode=redteam` support block), the generated skill catalog/index, and the
+  docs count guards. Bundle: 85 → 86 skills.
+
 ### Fixed
 - **`engine/memory.py`: take the vuln class from the last key field and sanitize the rollup
   host.** `_parse_key` split on the first `|`, so a `|` in the URL shifted the fields and a

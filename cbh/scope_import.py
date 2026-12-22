@@ -237,11 +237,14 @@ def _parse_token(token, side):
     """
     t = _SCHEME.sub("", token.strip())
     t = t.split("@")[-1] if "@" in t.split("/")[0] else t      # drop userinfo
+    t = t.split("?", 1)[0].split("#", 1)[0]                    # query/fragment never narrow the host
     ips = _ip_rules(t)
     if ips:
         return ips, ""
     hostport, _, path = t.partition("/")
-    path = path.split("#")[0]
+    # A query or fragment never narrows the host: `host/?lang=en` is the host's
+    # root, exactly like `host?lang=en` and `host/#/login` already were.
+    path = path.split("#")[0].split("?")[0]
     hostport = hostport.split("?")[0].split("#")[0]
     note = ""
     if hostport.startswith("["):                               # [v6]:port

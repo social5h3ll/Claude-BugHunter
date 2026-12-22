@@ -444,7 +444,7 @@ def write_recon_summary(target: str, subs: set[str], resolved: dict, live: list,
 # ============================================================
 # recon→hunt manifest (the integration handoff contract)
 # ============================================================
-PRODUCER = "cbh-recon/2.1.0"
+PRODUCER = "cbh-recon/2.1.1"
 
 # subdomain keywords → triage priority + rationale for ranked_surface.
 # Each is a whole DNS label (or a dash-joined part of one: api-v2, dev-portal),
@@ -575,8 +575,12 @@ URL_PATTERN_TO_SKILLS = [
     (r"/search\?", ["hunt-xss", "hunt-sqli"]),
     (r"[?&]q=|[?&]query=|[?&]s=", ["hunt-xss"]),
     (r"\.(php|aspx?|cgi|jsp)", ["hunt-rce", "hunt-aspnet"]),
-    (r"/(admin|management|debug|test|staging|dev|internal)", ["hunt-auth-bypass"]),
-    (r"/jenkins|jnlpJars|/cli", ["hunt-rce"]),  # CVE-2024-23897
+    # "test", "dev" and "cli" are also the start of /testimonials, /devices and
+    # /clients, so they count only where the path word ends ("/dev", "/tests",
+    # "/cli?remoting=false"); /administrator and /debugger still match.
+    (r"/(admin|management|debug|staging|internal|test(?:s|ing)?(?![a-z])|dev(?![a-z]))",
+     ["hunt-auth-bypass"]),
+    (r"/jenkins|jnlpJars|/cli(?=[/?#;]|$)", ["hunt-rce"]),  # CVE-2024-23897
     (r"/functionRouter|/uppercase|/lowercase", ["hunt-rce", "hunt-ssti"]),  # Spring Cloud Function
     (r"/(2fa|mfa|otp|verify)", ["hunt-mfa-bypass"]),
     (r"/(coupon|promo|cart|checkout)", ["hunt-business-logic", "hunt-race-condition"]),
@@ -720,10 +724,16 @@ _Q3_SCOPE_KEYS = ("scope", "asset", "target", "affected asset", "in scope", "out
 
 
 def _signal_hit(signal, text: str) -> bool:
-    """One triage signal: a compiled pattern searches, a string is a substring."""
+    """One triage signal: a compiled pattern searches, a string matches as whole words.
+
+    As plain substrings, "low" was found in "follow" and "rce" in "source", so
+    ordinary prose answered Q2 and Q6. A plural still counts ("credentials"), and
+    "-" or "_" ends a word ("in-scope", "session_id")."""
     if isinstance(signal, re.Pattern):
         return signal.search(text) is not None
-    return signal.lower() in text
+    sig = signal.lower()
+    end = r"s?(?![a-z0-9])" if sig[-1].isalnum() else ""
+    return re.search(r"(?<![a-z0-9])" + re.escape(sig) + end, text) is not None
 
 
 _Q3_NEGATORS = ("not", "never", "no")
@@ -862,13 +872,14 @@ def parse_finding_metadata(text: str) -> dict:
         "remediation": ("remediation", "fix", "mitigation", "recommendation", "recommendations"),
     }
     for key, headings in sections.items():
-        # keyword may be followed by more words on the heading line (e.g.
-        # "## Steps to reproduce"); require a space before them so it does not
-        # match mid-word ("## Stepsister"). It may also follow one qualifier:
+        # keyword may be followed by more words or punctuation on the heading
+        # line ("## Steps to reproduce", "## Impact:", "## Proof-of-Concept");
+        # it must not be followed by a word character, so it does not match
+        # mid-word ("## Stepsister"). It may also follow one qualifier:
         # the report-writing skill's templates use "## Recommended Fix", and
         # this command's own drafts use "## Suggested remediation".
         pattern = (r"^##[ \t]*(?:(?:suggested|recommended|proposed)[ \t]+)?(?:" + "|".join(headings)
-                   + r")(?:[ \t][^\n]*)?[ \t]*\n(.*?)(?=^#{1,2}(?!#)|\Z)")
+                   + r")(?!\w)[^\n]*\n(.*?)(?=^#{1,2}(?!#)|\Z)")
         match = re.search(pattern, headings_only, re.I | re.M | re.S)
         if match and not md.get(key):
             start, end = match.span(1)
@@ -1013,6 +1024,54 @@ def cmd_report(args: argparse.Namespace) -> int:
         say(f"  • Submit on {args.platform}")
     else:
         print(draft)
+    return 0
+
+
+# ============================================================
+# correlate — match observed blind-XSS OOB callbacks to planted canaries
+# ============================================================
+def _load_memory():
+    """engine/memory.py is a flat script (clone-mode only). Returns the module or None."""
+    engine_dir = REPO_ROOT / "engine"
+    if not (engine_dir / "memory.py").is_file():
+        return None
+    if str(engine_dir) not in sys.path:
+        sys.path.insert(0, str(engine_dir))
+    import memory as memory_mod  # noqa: PLC0415 (lazy, clone-mode-only import)
+    return memory_mod
+
+
+def cmd_correlate(args: argparse.Namespace) -> int:
+    mem = _load_memory()
+    if mem is None:
+        say(color("  correlate needs engine/memory.py (clone mode only)", "red"))
+        return 2
+    if args.dir:
+        os.environ["BUGHUNTER_MEMORY_DIR"] = args.dir
+    if args.tokens in (None, "-"):
+        raw = sys.stdin.read()
+    else:
+        p = Path(args.tokens)
+        if not p.exists():
+            say(color(f"  tokens file not found: {p}", "red"))
+            return 2
+        raw = p.read_text(encoding="utf-8")
+    observed = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    findings = mem.correlate_callbacks(observed)
+    section("correlate — blind-XSS OOB callbacks")
+    if not findings:
+        pend = mem.pending_plants()
+        say(f"  No new callbacks matched. {len(pend)} plant(s) still outstanding.")
+        return 0
+    for f in findings:
+        say(f"  {color('CALLBACK', 'green')} {f['vuln_class']} @ {f['url']} "
+            f"(canary {f['canary']}, sink {f['param'] or '-'}, engagement {f['engagement']})")
+        if args.record:
+            mem.record_finding(f["engagement"], f["host"], [], f,
+                               {"severity": f["severity"], "reason": f["evidence"]})
+    say()
+    say(f"  {len(findings)} new finding(s)"
+        + (" recorded to the ledger." if args.record else " (use --record to file them)."))
     return 0
 
 
@@ -1350,6 +1409,15 @@ def main() -> int:
                           help="import a truncated HackerOne export anyway (dangerous: missing "
                                "out-of-scope rules can leave excluded hosts testable)")
     p_import.set_defaults(func=cmd_scope_import)
+
+    p_corr = sub.add_parser("correlate",
+                            help="match observed blind-XSS OOB callbacks to planted canaries (cross-run)")
+    p_corr.add_argument("tokens", nargs="?", default="-",
+                        help="file of observed canary tokens, one per line ('-' or omitted = stdin)")
+    p_corr.add_argument("--record", action="store_true",
+                        help="also file matched callbacks into the findings ledger")
+    p_corr.add_argument("--dir", help="ledger dir (default ~/.claude/bughunter/memory)")
+    p_corr.set_defaults(func=cmd_correlate)
 
     args = parser.parse_args()
     return args.func(args)
