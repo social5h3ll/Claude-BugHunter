@@ -10,8 +10,8 @@ name: star-history
 # No external dependencies — stdlib Python plus the preinstalled gh CLI.
 
 on:
-  schedule:
-    - cron: "17 4 * * *" # daily, 04:17 UTC
+#   schedule:
+#     - cron: "17 4 * * *" # daily, 04:17 UTC
   workflow_dispatch: # manual refresh
 
 permissions:
